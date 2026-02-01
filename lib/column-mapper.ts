@@ -7,19 +7,101 @@ export interface MappingDictionary {
   [key: string]: string[];
 }
 
-// Professional keyword dictionary for instant recognition
+// REAL-WORLD keyword dictionary - handles actual GST portal exports
 export const MAPPING_DICTIONARY: MappingDictionary = {
-  invoice_no: ['inv', 'bill', 'doc', 'voucher', 'vch', 'number', 'no', 'invoice'],
-  invoice_date: ['date', 'dt', 'period', 'invoice date', 'bill date', 'doc date'],
-  vendor_gstin: ['gstin', 'gst no', 'gst number', 'gstin no', 'vendor gstin', 'party gstin', 'supplier gstin', 'registration no', 'registration number', 'tax id', 'tin'],
-  vendor_name: ['name', 'party name', 'supplier name', 'vendor name', 'party', 'vendor', 'supplier', 'customer name', 'ledger name'],
-  taxable_value: ['taxable', 'value', 'ass', 'amount', 'amt', 'base', 'assessed', 'taxable value', 'taxable amount'],
-  cgst: ['cgst', 'central', 'cgst amount', 'cgst amt'],
-  sgst: ['sgst', 'state', 'sgst amount', 'sgst amt'],
-  igst: ['igst', 'integrated', 'igst amount', 'igst amt'],
-  total_tax: ['tax', 'total tax', 'gst', 'total gst', 'tax amount'],
-  total_amount: ['total', 'gross', 'total amount', 'invoice value', 'bill amount'],
-  pos: ['pos', 'place of supply', 'state', 'supply state'],
+  invoice_no: [
+    // Common variations
+    'invoice number', 'invoice no', 'inv no', 'bill no', 'bill number',
+    'document number', 'doc no', 'voucher no', 'vch no',
+    // GST Portal specific
+    'invoice', 'bill', 'document', 'voucher',
+    // Tally specific
+    'ref', 'reference', 'vch', 'voucher number',
+    // Short forms
+    'inv', 'no', 'number', '#'
+  ],
+  invoice_date: [
+    // Common variations
+    'invoice date', 'bill date', 'date', 'doc date', 'document date',
+    // GST Portal specific
+    'date of invoice', 'invoice dt', 'bill dt',
+    // Short forms
+    'dt', 'period', 'dated'
+  ],
+  vendor_gstin: [
+    // GST Portal exact headers
+    'gstin/uin of supplier', 'gstin of supplier', 'supplier gstin',
+    'gstin/uin', 'gstin', 'gst no', 'gst number', 'gstin no',
+    // Tally variations
+    'party gstin', 'vendor gstin', 'ledger gstin',
+    'registration no', 'registration number', 'reg no',
+    // Other variations
+    'tax id', 'tin', 'pan', 'gst', 'uin',
+    'supplier gst', 'vendor gst', 'party gst'
+  ],
+  vendor_name: [
+    // GST Portal exact headers
+    'trade/legal name of the supplier', 'trade name', 'legal name',
+    'supplier name', 'name of supplier',
+    // Tally variations
+    'party name', 'vendor name', 'ledger name', 'account name',
+    // Short forms
+    'name', 'party', 'vendor', 'supplier', 'customer', 'ledger'
+  ],
+  taxable_value: [
+    // GST Portal exact headers
+    'taxable value', 'invoice value', 'value of supply',
+    'taxable amount', 'assessed value',
+    // Tally variations
+    'value', 'amount', 'base amount', 'base value',
+    // Short forms
+    'taxable', 'ass value', 'ass amt', 'amt', 'val'
+  ],
+  cgst: [
+    // GST Portal exact headers
+    'central tax', 'cgst', 'cgst amount', 'central tax amount',
+    // Variations
+    'cgst amt', 'cgst value', 'central gst',
+    // Short forms
+    'central', 'ct'
+  ],
+  sgst: [
+    // GST Portal exact headers
+    'state/ut tax', 'state tax', 'sgst', 'sgst amount', 'ut tax',
+    // Variations
+    'sgst amt', 'sgst value', 'state gst', 'utgst',
+    // Short forms
+    'state', 'st', 'ut'
+  ],
+  igst: [
+    // GST Portal exact headers
+    'integrated tax', 'igst', 'igst amount', 'integrated tax amount',
+    // Variations
+    'igst amt', 'igst value', 'integrated gst',
+    // Short forms
+    'integrated', 'it'
+  ],
+  total_tax: [
+    // Common variations
+    'total tax', 'total gst', 'tax amount', 'gst amount',
+    'total tax amount', 'total gst amount',
+    // Short forms
+    'tax', 'gst', 'total'
+  ],
+  total_amount: [
+    // GST Portal exact headers
+    'invoice value', 'total invoice value', 'gross amount',
+    // Common variations
+    'total amount', 'total', 'bill amount', 'grand total',
+    // Short forms
+    'gross', 'amount', 'value'
+  ],
+  pos: [
+    // GST Portal exact headers
+    'place of supply', 'pos', 'supply state', 'state of supply',
+    // Variations
+    'place', 'state', 'location'
+  ],
 };
 
 export interface FieldMapping {

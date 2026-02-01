@@ -27,6 +27,7 @@ import {
   handleBulkIMSAction,
   IMSAction 
 } from "@/lib/ims-actions";
+import { mutate } from 'swr'; // For cache invalidation
 
 function ReconcileResultsContent() {
   interface ReconciliationResult {
@@ -52,6 +53,10 @@ function ReconcileResultsContent() {
   const [tallyData, setTallyData] = useState<any[]>([]);
   const [govtData, setGovtData] = useState<any[]>([]);
   const [settings, setSettings] = useState<ReconciliationSettings | null>(null);
+  const [displayLimit, setDisplayLimit] = useState(100); // Only show 100 rows initially
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [completionMessage, setCompletionMessage] = useState<string>('');
+  const [hasSavedResults, setHasSavedResults] = useState(false); // Track if results already saved
   
   // IMS Actions State
   const [imsActions, setImsActions] = useState<Map<string, IMSAction>>(new Map());
@@ -64,9 +69,38 @@ function ReconcileResultsContent() {
     results: v2Results,
     summary: v2Summary,
     error: v2Error,
+    chunkInfo,
     startReconciliation,
     reset
   } = useReconciliationWorker();
+
+  // Cleanup old sessionStorage flags on mount
+  useEffect(() => {
+    const cleanupOldFlags = () => {
+      try {
+        const keys = Object.keys(sessionStorage);
+        const oneHourAgo = Date.now() - 3600000;
+        
+        keys.forEach(key => {
+          if (key.startsWith('processed-')) {
+            const timeKey = key + '-time';
+            const timestamp = sessionStorage.getItem(timeKey);
+            
+            if (!timestamp || parseInt(timestamp) < oneHourAgo) {
+              sessionStorage.removeItem(key);
+              sessionStorage.removeItem(timeKey);
+            }
+          }
+        });
+        
+        console.log('🧹 Cleaned up old processed flags');
+      } catch (error) {
+        console.warn('Failed to cleanup sessionStorage:', error);
+      }
+    };
+    
+    cleanupOldFlags();
+  }, []);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -77,41 +111,79 @@ function ReconcileResultsContent() {
   useEffect(() => {
     if (user?.id && clientId) {
       fetchClient();
-      loadDataAndSettings();
+      
+      // Check if this is a new reconciliation with data in sessionStorage
+      const mode = searchParams.get("mode");
+      if (mode === 'new') {
+        loadPendingReconciliation();
+      } else {
+        loadDataAndSettings();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, clientId]);
 
   useEffect(() => {
-    if (v2Results && v2Summary) {
-      const displayResults: ReconciliationResult[] = v2Results.map(r => ({
-        id: r.id,
-        invoiceNumber: r.invoiceNumber,
-        status: r.status,
-        tallyData: r.tallyData ? {
-          amount: r.tallyData.totalAmount,
-          vendor: r.tallyData.vendorName,
-          vendorGSTIN: r.tallyData.vendorGSTIN,  // ✅ Add GSTIN
-          invoiceDate: r.tallyData.invoiceDate,  // ✅ Add date
-        } : undefined,
-        govtData: r.govtData ? {
-          amount: r.govtData.totalTax + r.govtData.taxableValue,
-          vendor: r.govtData.supplierName,
-          supplierGSTIN: r.govtData.supplierGSTIN,  // ✅ Add GSTIN
-          invoiceDate: r.govtData.invoiceDate,      // ✅ Add date
-          pos: r.govtData.pos,                      // ✅ Add POS
-        } : undefined,
-        discrepancies: r.discrepancies,
-        potentialRecovery: r.potentialRecovery,
-      }));
+    // Only process when reconciliation is COMPLETE (not running anymore)
+    if (!isRunning && v2Results && v2Summary && v2Results.length > 0 && !hasSavedResults) {
+      // Clear existing results first to avoid duplicates
+      setResults([]);
+      setLoading(true);
       
-      setResults(displayResults);
-      setLoading(false);
+      // Process in batches to keep UI responsive
+      const batchSize = 100;
+      let currentIndex = 0;
+      const allDisplayResults: ReconciliationResult[] = [];
       
-      // Save results to database
-      saveResultsToDatabase(v2Results, v2Summary);
+      const processBatch = () => {
+        const batch = v2Results.slice(currentIndex, currentIndex + batchSize);
+        const displayBatch: ReconciliationResult[] = batch.map(r => ({
+          id: r.id,
+          invoiceNumber: r.invoiceNumber,
+          status: r.status,
+          tallyData: r.tallyData ? {
+            amount: r.tallyData.totalAmount,
+            vendor: r.tallyData.vendorName,
+            vendorGSTIN: r.tallyData.vendorGSTIN,
+            invoiceDate: r.tallyData.invoiceDate,
+          } : undefined,
+          govtData: r.govtData ? {
+            amount: r.govtData.totalTax + r.govtData.taxableValue,
+            vendor: r.govtData.supplierName,
+            supplierGSTIN: r.govtData.supplierGSTIN,
+            invoiceDate: r.govtData.invoiceDate,
+            pos: r.govtData.pos,
+          } : undefined,
+          discrepancies: r.discrepancies,
+          potentialRecovery: r.potentialRecovery,
+        }));
+        
+        // Accumulate in local array
+        allDisplayResults.push(...displayBatch);
+        
+        // Update state with accumulated results
+        setResults([...allDisplayResults]);
+        
+        currentIndex += batchSize;
+        
+        // Schedule next batch if more results
+        if (currentIndex < v2Results.length) {
+          requestAnimationFrame(processBatch);
+        } else {
+          // All results processed
+          setLoading(false);
+          console.log(`✅ All ${v2Results.length} results rendered`);
+          
+          // Save to database ONLY ONCE after all rendering complete
+          setHasSavedResults(true);
+          saveResultsToDatabase(v2Results, v2Summary);
+        }
+      };
+      
+      // Start processing batches
+      processBatch();
     }
-  }, [v2Results, v2Summary]);
+  }, [isRunning, v2Results, v2Summary]); // Removed hasSavedResults from dependencies
 
   const fetchClient = async () => {
     try {
@@ -125,21 +197,146 @@ function ReconcileResultsContent() {
     }
   };
 
+  const loadPendingReconciliation = async () => {
+    try {
+      console.log('🚀 Loading pending reconciliation from IndexedDB');
+      
+      const dbName = 'taxvig-temp';
+      const storeName = 'reconciliation';
+      const key = `${clientId}-${period}`;
+
+      const request = indexedDB.open(dbName, 1);
+
+      request.onsuccess = async (event: any) => {
+        const db = event.target.result;
+        
+        if (!db.objectStoreNames.contains(storeName)) {
+          console.warn('No pending reconciliation found');
+          db.close();
+          loadDataAndSettings();
+          return;
+        }
+
+        const transaction = db.transaction([storeName], 'readonly');
+        const store = transaction.objectStore(storeName);
+        const getRequest = store.get(key);
+
+        getRequest.onsuccess = async () => {
+          const data = getRequest.result;
+          
+          if (!data) {
+            console.warn('No data found for this client/period');
+            db.close();
+            loadDataAndSettings();
+            return;
+          }
+
+          const { tallyData, gstr2bData, timestamp } = data;
+          
+          // Check if data is stale (older than 10 minutes)
+          if (Date.now() - timestamp > 10 * 60 * 1000) {
+            console.warn('Pending reconciliation data is stale');
+            store.delete(key);
+            db.close();
+            loadDataAndSettings();
+            return;
+          }
+
+          console.log(`✅ Found fresh data: ${tallyData.length} Tally + ${gstr2bData.length} GSTR-2B`);
+          
+          // Delete from IndexedDB after reading
+          const deleteTransaction = db.transaction([storeName], 'readwrite');
+          const deleteStore = deleteTransaction.objectStore(storeName);
+          deleteStore.delete(key);
+          
+          deleteTransaction.oncomplete = () => {
+            db.close();
+            console.log('🗑️ Cleaned up IndexedDB');
+          };
+
+          // Load settings
+          const settingsResponse = await fetch(`/api/reconciliation-settings?client_id=${clientId}`);
+          let reconSettings: ReconciliationSettings;
+          
+          if (settingsResponse.ok) {
+            const settingsData = await settingsResponse.json();
+            reconSettings = settingsData.settings;
+          } else {
+            reconSettings = {
+              ...DEFAULT_SETTINGS,
+              client_id: clientId || '',
+            };
+          }
+          
+          setSettings(reconSettings);
+          setTallyData(tallyData);
+          setGovtData(gstr2bData);
+          setLoading(false);
+
+          // Start reconciliation immediately
+          console.log('🔥 Starting immediate reconciliation');
+          startReconciliation(tallyData, gstr2bData, reconSettings);
+        };
+
+        getRequest.onerror = () => {
+          console.error('Error reading from IndexedDB');
+          db.close();
+          loadDataAndSettings();
+        };
+      };
+
+      request.onerror = () => {
+        console.error('Error opening IndexedDB');
+        loadDataAndSettings();
+      };
+      
+    } catch (error: any) {
+      console.error('Error loading pending reconciliation:', error.message);
+      loadDataAndSettings();
+    }
+  };
+
   const loadDataAndSettings = async () => {
     try {
-      // Fetch period data
-      const response = await fetch(`/api/period-data/${clientId}/${period}`);
+      console.log(`🔍 Loading data for client ${clientId}, period ${period}`);
       
-      if (!response.ok) {
-        console.error("No data found");
+      // Fetch period data with timeout
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout
+      
+      const response = await fetch(`/api/period-data/${clientId}/${period}`, {
+        signal: controller.signal
+      }).catch(err => {
+        if (err.name === 'AbortError') {
+          console.warn('⏱️ Request timeout - data is taking longer than expected');
+        } else {
+          console.error('❌ Fetch failed:', err.message);
+        }
+        return null;
+      });
+      
+      clearTimeout(timeoutId);
+
+      if (!response || !response.ok) {
+        console.warn("⚠️ No data found or request failed");
         setLoading(false);
         return;
       }
 
       const { periodData } = await response.json();
+      console.log('📦 Period data loaded:', {
+        hasResults: !!periodData.reconciliation_results,
+        hasSummary: !!periodData.reconciliation_summary,
+        hasTally: !!periodData.tally_data,
+        hasGovt: !!periodData.govt_data_2b,
+        tallyLength: periodData.tally_data?.length || 0,
+        govtLength: periodData.govt_data_2b?.length || 0,
+        resultsLength: periodData.reconciliation_results?.length || 0,
+      });
 
       // Check if results already exist
       if (periodData.reconciliation_results && periodData.reconciliation_results.length > 0) {
+        console.log('✅ Using existing results from database:', periodData.reconciliation_results.length, 'results');
         const displayResults: ReconciliationResult[] = periodData.reconciliation_results.map((r: any) => ({
           id: r.id,
           invoiceNumber: r.invoiceNumber,
@@ -155,104 +352,189 @@ function ReconcileResultsContent() {
           discrepancies: r.discrepancies,
           potentialRecovery: r.potentialRecovery,
         }));
+        console.log('✅ Mapped', displayResults.length, 'results for display');
         setResults(displayResults);
         setLoading(false);
+        console.log('✅ Results set, loading=false');
         return;
       }
 
-      // Load settings
-      const settingsResponse = await fetch(`/api/reconciliation-settings?client_id=${clientId}`);
-      let reconSettings: ReconciliationSettings;
-      
-      if (settingsResponse.ok) {
-        const settingsData = await settingsResponse.json();
-        reconSettings = settingsData.settings;
-      } else {
-        reconSettings = {
-          ...DEFAULT_SETTINGS,
-          client_id: clientId || '',
-        };
-      }
-      
-      setSettings(reconSettings);
-      setTallyData(periodData.tally_data || []);
-      setGovtData(periodData.govt_data_2b || []);
-      setLoading(false);
+      console.log('⚠️ No existing results found, checking for raw data...');
 
-      // Auto-start reconciliation with V2 engine
-      if (periodData.tally_data?.length > 0 && periodData.govt_data_2b?.length > 0) {
+      // If no results but we have raw data, try to reconcile
+      // Check if we should auto-run reconciliation
+      // Only auto-run if mode=new (from reconcile page with fresh data)
+      const mode = searchParams.get("mode");
+      
+      if (periodData.tally_data?.length > 0 && periodData.govt_data_2b?.length > 0 && mode === 'new') {
+        console.log('🔄 No saved results, will run reconciliation (mode=new)');
+        
+        // Load settings
+        const settingsResponse = await fetch(`/api/reconciliation-settings?client_id=${clientId}`);
+        let reconSettings: ReconciliationSettings;
+        
+        if (settingsResponse.ok) {
+          const settingsData = await settingsResponse.json();
+          reconSettings = settingsData.settings;
+          console.log('⚙️ Loaded custom settings:', reconSettings);
+        } else {
+          reconSettings = {
+            ...DEFAULT_SETTINGS,
+            client_id: clientId || '',
+          };
+          console.log('⚙️ Using default settings:', reconSettings);
+        }
+        
+        setSettings(reconSettings);
+        setTallyData(periodData.tally_data || []);
+        setGovtData(periodData.govt_data_2b || []);
+        setLoading(false);
+
+        // Auto-start reconciliation with V2 engine
+        console.log('🚀 Starting reconciliation with settings:', {
+          amount_tolerance_type: reconSettings.amount_tolerance_type,
+          amount_tolerance_value: reconSettings.amount_tolerance_value,
+          date_tolerance_days: reconSettings.date_tolerance_days,
+          match_tax_components: reconSettings.match_tax_components,
+          ignore_below_amount: reconSettings.ignore_below_amount,
+        });
         startReconciliation(periodData.tally_data, periodData.govt_data_2b, reconSettings);
+      } else if (periodData.tally_data?.length > 0 && periodData.govt_data_2b?.length > 0) {
+        console.log('ℹ️ Raw data exists but mode != new, not auto-running reconciliation');
+        setLoading(false);
+      } else {
+        console.warn('⚠️ No data available for reconciliation');
+        setLoading(false);
       }
     } catch (error: any) {
-      console.error("Error loading data:", error.message);
+      console.error("❌ Error loading data:", error.message);
       setLoading(false);
     }
   };
 
   const saveResultsToDatabase = async (reconResults: any[], summary: any) => {
-    try {
-      console.log('💾 Saving results to database:', {
-        resultsCount: reconResults.length,
-        summary,
-        hasSummary: !!summary
-      });
+    const maxRetries = 3;
+    setSaveStatus('saving');
+    setCompletionMessage('💾 Saving to your history...');
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        console.log(`💾 Saving results (attempt ${attempt}/${maxRetries}):`, {
+          resultsCount: reconResults.length,
+          summary,
+          hasSummary: !!summary
+        });
 
-      // Step 1: Get presigned URL for results upload
-      const resultsKey = `clients/${clientId}/${period}/results.json`;
-      
-      const urlResponse = await fetch('/api/r2-presigned-url', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: resultsKey }),
-      });
+        // Step 1: Get presigned URL for results upload
+        // Use timestamp to make each reconciliation unique
+        const timestamp = Date.now();
+        const resultsKey = `clients/${clientId}/${period}/results-${timestamp}.json`;
+        
+        const urlResponse = await fetch('/api/r2-presigned-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: resultsKey }),
+        });
 
-      if (!urlResponse.ok) {
-        throw new Error('Failed to get upload URL');
-      }
+        if (!urlResponse.ok) {
+          throw new Error('Failed to get upload URL');
+        }
 
-      const { uploadUrl } = await urlResponse.json();
+        const { uploadUrl } = await urlResponse.json();
 
-      // Step 2: Upload results directly to R2
-      const uploadResponse = await fetch(uploadUrl, {
-        method: 'PUT',
-        body: JSON.stringify({
-          reconciliation_results: reconResults,
-          reconciliation_summary: summary,
-        }),
-        headers: { 'Content-Type': 'application/json' },
-      });
+        // Step 2: Upload results to R2
+        const uploadResponse = await fetch(uploadUrl, {
+          method: 'PUT',
+          body: JSON.stringify({
+            reconciliation_results: reconResults,
+            reconciliation_summary: summary,
+            timestamp: new Date().toISOString(),
+          }),
+          headers: { 'Content-Type': 'application/json' },
+        });
 
-      if (!uploadResponse.ok) {
-        throw new Error('Failed to upload results to R2');
-      }
+        if (!uploadResponse.ok) {
+          throw new Error('Failed to upload results to R2');
+        }
 
-      // Step 3: Save URL and summary to database
-      console.log('💾 Saving to database:', {
-        results_url: `r2://taxvig/${resultsKey}`,
-        reconciliation_summary: summary,
-      });
-      
-      const dbResponse = await fetch(`/api/period-data/${clientId}/${period}/results`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        // Step 3: Save URL and summary to database
+        console.log('💾 Saving to database:', {
           results_url: `r2://taxvig/${resultsKey}`,
           reconciliation_summary: summary,
-        }),
-      });
+        });
+        
+        const dbResponse = await fetch(`/api/period-data/${clientId}/${period}/results`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            results_url: `r2://taxvig/${resultsKey}`,
+            reconciliation_summary: summary,
+          }),
+        });
 
-      if (!dbResponse.ok) {
-        throw new Error('Failed to save to database');
+        if (!dbResponse.ok) {
+          const errorText = await dbResponse.text();
+          throw new Error(`Database save failed: ${errorText}`);
+        }
+
+        const dbResult = await dbResponse.json();
+        console.log('✅ Successfully saved to database:', dbResult);
+        
+        // Step 4: Invalidate ALL caches (server + client)
+        Promise.all([
+          fetch(`/api/cache/invalidate?key=history:${clientId}`, { method: 'POST' })
+            .catch(err => console.warn('Cache invalidation failed:', err)),
+          fetch(`/api/cache/invalidate?key=period_data`, { method: 'POST' })
+            .catch(err => console.warn('Dashboard cache invalidation failed:', err)),
+        ]);
+        
+        // Wait a moment for database to commit
+        await new Promise(resolve => setTimeout(resolve, 500));
+        
+        // Invalidate SWR client-side cache (force fresh fetch)
+        // Use the base URL that SWR hook uses, then force revalidate
+        await mutate(`/api/clients/${clientId}/history`, null, { revalidate: true });
+        await mutate(`/api/clients/${clientId}/details`, null, { revalidate: true });
+        await mutate('/api/dashboard', null, { revalidate: true });
+        console.log('🔄 Client cache cleared and revalidating');
+        
+        // Step 5: Clear raw data (non-critical, non-blocking)
+        fetch(`/api/period-data/${clientId}/${period}/clear-raw`, { method: 'PATCH' })
+          .catch(err => console.warn('Clear raw data failed (non-critical):', err));
+        
+        // Success!
+        setSaveStatus('saved');
+        setCompletionMessage(`✅ Saved to history! ${reconResults.length.toLocaleString()} invoices processed in ${((Date.now() - timestamp) / 1000).toFixed(1)}s`);
+        
+        // Auto-hide message after 5 seconds
+        setTimeout(() => setCompletionMessage(''), 5000);
+        
+        return;
+        
+      } catch (error: any) {
+        console.error(`❌ Save attempt ${attempt}/${maxRetries} failed:`, error.message);
+        
+        if (attempt === maxRetries) {
+          // Final attempt failed
+          setSaveStatus('error');
+          setCompletionMessage('❌ Failed to save. Please check your connection and try again.');
+          
+          try {
+            localStorage.setItem('backup-results-' + clientId + '-' + period, JSON.stringify({
+              results: reconResults,
+              summary,
+              timestamp: Date.now(),
+            }));
+            console.log('💾 Results backed up locally');
+          } catch (backupError) {
+            console.error('Failed to backup locally:', backupError);
+          }
+        } else {
+          // Wait before retry
+          setCompletionMessage(`⚠️ Retrying ${attempt}/${maxRetries}...`);
+          await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        }
       }
-
-      console.log('✅ Successfully saved summary to database');
-      
-      // Clear raw data to save space (keep only results)
-      await fetch(`/api/period-data/${clientId}/${period}/clear-raw`, {
-        method: 'PATCH',
-      });
-    } catch (error: any) {
-      console.error("Error saving results:", error.message);
     }
   };
 
@@ -260,6 +542,9 @@ function ReconcileResultsContent() {
     if (tallyData.length > 0 && govtData.length > 0 && settings) {
       reset();
       setResults([]);
+      setHasSavedResults(false); // Reset save flag for new reconciliation
+      setSaveStatus('idle');
+      setCompletionMessage('');
       startReconciliation(tallyData, govtData, settings);
     }
   };
@@ -309,6 +594,10 @@ function ReconcileResultsContent() {
   const filteredResults = filter === "all" 
     ? results 
     : results.filter(r => r.status === filter);
+  
+  // Limit displayed results for performance
+  const displayedResults = filteredResults.slice(0, displayLimit);
+  const hasMore = filteredResults.length > displayLimit;
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -361,13 +650,13 @@ function ReconcileResultsContent() {
           <Zap className="h-8 w-8 text-primary absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2" />
         </div>
         <div className="text-center space-y-2">
-          <h2 className="text-2xl font-bold">Preparing Reconciliation</h2>
+          <h2 className="text-2xl font-bold">Starting Reconciliation</h2>
           <p className="text-muted-foreground max-w-md">
-            Loading your data and initializing the V2 reconciliation engine...
+            Loading data from R2 storage and preparing reconciliation engine...
           </p>
           <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground mt-4">
             <div className="animate-pulse">●</div>
-            <span>This usually takes 5-10 seconds</span>
+            <span>Please wait...</span>
           </div>
         </div>
       </div>
@@ -390,20 +679,72 @@ function ReconcileResultsContent() {
           </p>
         </div>
         <div className="flex gap-2">
+          {(results.length > 0 || v2Results) && tallyData.length > 0 && govtData.length > 0 && (
+            <Button 
+              variant="outline" 
+              onClick={handleRerun}
+              disabled={isRunning}
+              className="border-orange-500 text-orange-600 hover:bg-orange-50"
+            >
+              <Zap className="mr-2 h-4 w-4" />
+              Re-run Reconciliation
+            </Button>
+          )}
           <Button variant="outline" onClick={() => setShowIMSPanel(!showIMSPanel)}>
             <FileJson className="mr-2 h-4 w-4" />
             IMS Actions
           </Button>
-          <Button variant="outline">
+          <Button 
+            variant="outline"
+            onClick={() => {
+              try {
+                console.log('📊 Exporting:', {
+                  resultsCount: results.length,
+                  summary,
+                  client: client?.legal_name,
+                  period
+                });
+                const { exportToExcel } = require('@/lib/excel-export');
+                const filename = exportToExcel(results, summary, client?.legal_name || 'Client', period || '');
+                console.log(`✅ Exported: ${filename}`);
+              } catch (error) {
+                console.error('Export failed:', error);
+                alert('Export failed. Please try again.');
+              }
+            }}
+          >
             <Download className="mr-2 h-4 w-4" />
-            Export Report
+            Export Results
           </Button>
         </div>
       </div>
 
+      {/* Completion Message */}
+      {completionMessage && (
+        <Card className={`border-2 ${
+          saveStatus === 'saved' ? 'border-green-500 bg-green-50' :
+          saveStatus === 'error' ? 'border-red-500 bg-red-50' :
+          'border-blue-500 bg-blue-50'
+        }`}>
+          <CardContent className="p-4">
+            <p className={`font-medium ${
+              saveStatus === 'saved' ? 'text-green-800' :
+              saveStatus === 'error' ? 'text-red-800' :
+              'text-blue-800'
+            }`}>
+              {completionMessage}
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* V2 Progress Display */}
       {isRunning && progress && (
-        <ReconciliationProgressV2 progress={progress} showDetails={true} />
+        <ReconciliationProgressV2 
+          progress={progress} 
+          showDetails={true} 
+          chunkInfo={chunkInfo}
+        />
       )}
 
       {/* Error Display */}
@@ -641,7 +982,7 @@ function ReconcileResultsContent() {
                 </tr>
               </thead>
               <tbody>
-                {filteredResults.map((result, index) => (
+                {displayedResults.map((result, index) => (
                   <tr key={`${result.status}-${result.invoiceNumber}-${index}`} className="border-b hover:bg-accent">
                     <td className="p-4 font-mono">{result.invoiceNumber}</td>
                     <td className="p-4">{getStatusBadge(result.status)}</td>
@@ -721,6 +1062,18 @@ function ReconcileResultsContent() {
               </tbody>
             </table>
           </div>
+          
+          {/* Load More Button */}
+          {hasMore && (
+            <div className="p-4 border-t text-center">
+              <Button 
+                onClick={() => setDisplayLimit(prev => prev + 100)}
+                variant="outline"
+              >
+                Load More ({filteredResults.length - displayLimit} remaining)
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
       )}

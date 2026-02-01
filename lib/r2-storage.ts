@@ -36,15 +36,32 @@ export async function uploadToR2(
  * Download data from R2 storage
  */
 export async function downloadFromR2(key: string): Promise<any> {
-  const response = await r2Client.send(
-    new GetObjectCommand({
-      Bucket: BUCKET_NAME,
-      Key: key,
-    })
-  );
+  try {
+    console.log(`📥 Downloading from R2: ${key}`);
+    
+    const response = await r2Client.send(
+      new GetObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key,
+      })
+    );
 
-  const bodyString = await response.Body?.transformToString();
-  return JSON.parse(bodyString || '{}');
+    const bodyString = await response.Body?.transformToString();
+    const data = JSON.parse(bodyString || '{}');
+    
+    console.log(`✅ Downloaded from R2: ${key} (${bodyString?.length || 0} bytes)`);
+    return data;
+  } catch (error: any) {
+    console.error(`❌ R2 Download Error for key: ${key}`, {
+      error: error.message,
+      code: error.Code,
+      bucket: BUCKET_NAME,
+      endpoint: process.env.R2_ENDPOINT
+    });
+    
+    // Return null instead of throwing - let caller handle it
+    return null;
+  }
 }
 
 /**

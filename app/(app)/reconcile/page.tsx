@@ -5,7 +5,7 @@ import { useAuth } from "@/components/auth-provider";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Upload, FileSpreadsheet, Settings, Sliders } from "lucide-react";
+import { Upload, FileSpreadsheet, Settings, Sliders, Zap } from "lucide-react";
 import { parseExcelFile, getExcelHeaders } from "@/lib/excel-parser";
 import { ColumnMapperUI } from "@/components/column-mapper-ui";
 import { ClientAutoDetector } from "@/components/client-auto-detector";
@@ -79,14 +79,33 @@ export default function SmartReconcilePage() {
     const file = e.target.files?.[0];
     if (!file || !user) return;
 
+    console.log('📤 Uploading Tally file:', file.name, file.size, 'bytes');
     setTallyFile(file);
+    
     try {
+      console.log('🔍 Getting headers...');
       const headers = await getExcelHeaders(file);
+      console.log('✅ Headers found:', headers);
+      
+      console.log('📊 Parsing file...');
       const rawData = await parseExcelFile(file);
+      console.log('✅ Parsed rows:', rawData.length);
+      
+      if (rawData.length > 0) {
+        console.log('📋 First row keys:', Object.keys(rawData[0]));
+        console.log('📋 First row data:', rawData[0]);
+        if (rawData.length > 1) {
+          console.log('📋 Second row data:', rawData[1]);
+        }
+      }
+      
       setTallyHeaders(headers);
       setTallyRawData(rawData);
+      
+      console.log('✅ Tally file loaded successfully');
     } catch (error) {
-      alert("Error reading file");
+      console.error('❌ Error reading Tally file:', error);
+      alert("Error reading file: " + (error as Error).message);
     }
   };
 
@@ -94,41 +113,100 @@ export default function SmartReconcilePage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    console.log('📤 Uploading GSTR-2B file:', file.name, file.size, 'bytes');
     setGstr2bFile(file);
+    
     try {
+      console.log('🔍 Getting headers...');
       const headers = await getExcelHeaders(file);
+      console.log('✅ Headers found:', headers);
+      
+      console.log('📊 Parsing file...');
       const rawData = await parseExcelFile(file);
+      console.log('✅ Parsed rows:', rawData.length);
+      
+      if (rawData.length > 0) {
+        console.log('📋 First row keys:', Object.keys(rawData[0]));
+        console.log('📋 First row data:', rawData[0]);
+      }
+      
       setGstr2bHeaders(headers);
       setGstr2bRawData(rawData);
+      
+      console.log('✅ GSTR-2B file loaded successfully');
     } catch (error) {
-      alert("Error reading file");
+      console.error('❌ Error reading GSTR-2B file:', error);
+      alert("Error reading file: " + (error as Error).message);
     }
   };
 
   const handleReconcileClick = async () => {
-    if (!user || !tallyRawData.length) return;
-
-    // Auto-detect client from GSTIN
-    const gstinColumn = tallyHeaders.find(h => 
-      h.toLowerCase().includes('gstin') || 
-      h.toLowerCase().includes('gst')
-    );
-
-    if (gstinColumn && tallyRawData.length > 0) {
-      const detected = await autoDetectClient(user.id, tallyRawData, gstinColumn);
-      setDetectedClient(detected);
-      
-      if (detected && detected.existingClient) {
-        // Auto-load saved mappings and proceed
-        const tallyMap = await loadSavedMapping(detected.existingClient.id, 'tally');
-        const gstr2bMap = await loadSavedMapping(detected.existingClient.id, 'gstr2b');
-        setSavedTallyMapping(tallyMap);
-        setSavedGstr2bMapping(gstr2bMap);
-        setSelectedClientId(detected.existingClient.id);
-      }
+    if (!user || !tallyRawData.length || !gstr2bRawData.length) {
+      console.warn('⚠️ Missing data:', {
+        hasUser: !!user,
+        tallyRows: tallyRawData.length,
+        gstr2bRows: gstr2bRawData.length
+      });
+      return;
     }
 
+    console.log('🚀 Starting reconciliation flow...');
+    console.log('📊 Data loaded:', {
+      tallyRows: tallyRawData.length,
+      gstr2bRows: gstr2bRawData.length,
+      tallyHeaders: tallyHeaders.length,
+      gstr2bHeaders: gstr2bHeaders.length
+    });
+
+    // Try to auto-detect client from GSTIN (but don't block if it fails)
+    try {
+      const gstinColumn = tallyHeaders.find(h => 
+        h.toLowerCase().includes('gstin') || 
+        h.toLowerCase().includes('gst') ||
+        h.toLowerCase().includes('party')
+      );
+
+      console.log('🔍 Looking for GSTIN column:', gstinColumn);
+
+      if (gstinColumn && tallyRawData.length > 0) {
+        console.log('🔍 Attempting auto-detection...');
+        const detected = await autoDetectClient(user.id, tallyRawData, gstinColumn);
+        console.log('✅ Detection result:', detected);
+        setDetectedClient(detected);
+        
+        if (detected && detected.existingClient) {
+          console.log('✅ Found existing client:', detected.existingClient.legal_name);
+          // Auto-load saved mappings
+          const tallyMap = await loadSavedMapping(detected.existingClient.id, 'tally');
+          const gstr2bMap = await loadSavedMapping(detected.existingClient.id, 'gstr2b');
+          setSavedTallyMapping(tallyMap);
+          setSavedGstr2bMapping(gstr2bMap);
+          setSelectedClientId(detected.existingClient.id);
+        } else {
+          console.log('ℹ️ No existing client found, will prompt user');
+        }
+      } else {
+        console.log('⚠️ No GSTIN column found in headers');
+      }
+    } catch (error) {
+      console.error('❌ Auto-detection failed:', error);
+      // Continue anyway - user can select client manually
+    }
+
+    // ALWAYS proceed to step 2, even if detection failed
+    console.log('➡️ Moving to step 2 (column mapping)');
     setStep(2);
+  };
+  
+  const handleReuploadFiles = () => {
+    // Reset everything
+    setTallyFile(null);
+    setGstr2bFile(null);
+    setTallyHeaders([]);
+    setGstr2bHeaders([]);
+    setTallyRawData([]);
+    setGstr2bRawData([]);
+    setStep(1);
   };
 
   const handleClientConfirmed = async (clientId: string) => {
@@ -225,79 +303,64 @@ export default function SmartReconcilePage() {
         pos: String(row.pos || ''),
       }));
 
-      setProgressStage('saving');
-      setProgressMessage('Getting upload URLs...');
-
-      // Step 1: Get presigned URLs from backend
-      const tallyKey = `clients/${selectedClientId}/${period}/tally.json`;
-      const gstr2bKey = `clients/${selectedClientId}/${period}/gstr2b.json`;
-
-      const [tallyUrlRes, gstr2bUrlRes] = await Promise.all([
-        fetch('/api/r2-presigned-url', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: tallyKey }),
-        }),
-        fetch('/api/r2-presigned-url', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: gstr2bKey }),
-        }),
-      ]);
-
-      if (!tallyUrlRes.ok || !gstr2bUrlRes.ok) {
-        throw new Error('Failed to get upload URLs');
-      }
-
-      const { uploadUrl: tallyUploadUrl } = await tallyUrlRes.json();
-      const { uploadUrl: gstr2bUploadUrl } = await gstr2bUrlRes.json();
-
-      // Step 2: Upload directly to R2 from browser (bypasses Vercel 4.5MB limit!)
-      setProgressMessage('Uploading directly to R2 storage...');
-      
-      const [tallyUpload, gstr2bUpload] = await Promise.all([
-        fetch(tallyUploadUrl, {
-          method: 'PUT',
-          body: JSON.stringify(tallyData),
-          headers: { 
-            'Content-Type': 'application/json',
-          },
-        }),
-        fetch(gstr2bUploadUrl, {
-          method: 'PUT',
-          body: JSON.stringify(gstr2bData),
-          headers: { 
-            'Content-Type': 'application/json',
-          },
-        }),
-      ]);
-
-      if (!tallyUpload.ok || !gstr2bUpload.ok) {
-        throw new Error('Failed to upload to R2. Check CORS settings in R2_CORS_SETUP.md');
-      }
-
-      // Step 3: Save URLs to database
-      setProgressMessage('Saving metadata...');
-      
-      const response = await fetch('/api/period-data', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          client_id: selectedClientId,
-          period: period,
-          tally_data_url: `r2://taxvig/${tallyKey}`,
-          govt_data_2b_url: `r2://taxvig/${gstr2bKey}`,
-        }),
-      });
-
-      if (!response.ok) throw new Error('Failed to save metadata');
-
+      // Skip R2 upload - pass data directly via URL state
       setProgressStage('complete');
-      setProgressMessage('Upload complete! Redirecting to results...');
+      setProgressMessage('Data parsed! Starting reconciliation...');
 
-      setTimeout(() => {
-        router.push(`/reconcile/results?client=${selectedClientId}&period=${period}`);
-      }, 500);
+      // Store in IndexedDB for large datasets (no size limit)
+      try {
+        const dbName = 'taxvig-temp';
+        const storeName = 'reconciliation';
+        
+        // Open/create IndexedDB
+        const request = indexedDB.open(dbName, 1);
+        
+        request.onupgradeneeded = (event: any) => {
+          const db = event.target.result;
+          if (!db.objectStoreNames.contains(storeName)) {
+            db.createObjectStore(storeName);
+          }
+        };
+
+        request.onsuccess = (event: any) => {
+          const db = event.target.result;
+          const transaction = db.transaction([storeName], 'readwrite');
+          const store = transaction.objectStore(storeName);
+          
+          const key = `${selectedClientId}-${period}`;
+          store.put({
+            clientId: selectedClientId,
+            period,
+            tallyData,
+            gstr2bData,
+            timestamp: Date.now(),
+          }, key);
+
+          transaction.oncomplete = () => {
+            db.close();
+            console.log('✅ Data stored in IndexedDB');
+            router.push(`/reconcile/results?client=${selectedClientId}&period=${period}&mode=new`);
+          };
+
+          transaction.onerror = () => {
+            console.error('Failed to store in IndexedDB');
+            alert('Data too large. Please try with smaller files or contact support.');
+            setProcessing(false);
+          };
+        };
+
+        request.onerror = () => {
+          console.error('Failed to open IndexedDB');
+          alert('Browser storage error. Please try again.');
+          setProcessing(false);
+        };
+        
+      } catch (error: any) {
+        console.error('IndexedDB error:', error);
+        alert('Failed to store data: ' + error.message);
+        setProcessing(false);
+      }
+      
     } catch (error: any) {
       alert('Error processing files: ' + error.message);
       setProcessing(false);
@@ -461,6 +524,42 @@ export default function SmartReconcilePage() {
             />
           )}
 
+          {/* Fallback: Manual Client Selection if auto-detection failed */}
+          {!detectedClient && !selectedClientId && (
+            <Card className="border-orange-200 bg-orange-50">
+              <CardHeader>
+                <CardTitle>Client Selection Required</CardTitle>
+                <CardDescription>
+                  Could not auto-detect client from GSTIN. Please select or create a client manually.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <Button 
+                  onClick={async () => {
+                    // Create a dummy client for now
+                    const dummyGSTIN = '29AAACI1681G1ZA';
+                    const dummyName = 'Test Client';
+                    const newClientId = await handleCreateNewClient(dummyGSTIN, dummyName);
+                    if (newClientId) {
+                      setSelectedClientId(newClientId);
+                      setClientName(dummyName);
+                    }
+                  }}
+                  className="w-full"
+                >
+                  Create Test Client & Continue
+                </Button>
+                <Button 
+                  variant="outline"
+                  onClick={() => setStep(1)}
+                  className="w-full"
+                >
+                  Go Back & Re-upload Files
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Column Mapping (shows after client confirmed) */}
           {selectedClientId && (
             <>
@@ -492,11 +591,18 @@ export default function SmartReconcilePage() {
               ) : (
                 <Button 
                   onClick={handleStartReconciliation} 
-                  className="w-full" 
+                  className={`w-full transition-all duration-300 ${
+                    Object.keys(tallyMapping).length && Object.keys(gstr2bMapping).length
+                      ? 'bg-primary hover:bg-primary/90 shadow-lg hover:shadow-xl scale-100 hover:scale-[1.02]'
+                      : 'opacity-50 cursor-not-allowed'
+                  }`}
                   size="lg"
                   disabled={!Object.keys(tallyMapping).length || !Object.keys(gstr2bMapping).length}
                 >
-                  Start Reconciliation
+                  <span className="flex items-center gap-2 text-lg font-semibold">
+                    <Zap className="h-5 w-5" />
+                    Start Reconciliation
+                  </span>
                 </Button>
               )}
             </>

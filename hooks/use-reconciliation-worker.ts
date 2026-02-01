@@ -1,6 +1,6 @@
 /**
  * React Hook for High-Performance Reconciliation with Web Worker
- * Provides non-blocking reconciliation with progress updates
+ * Supports chunked processing with streaming results
  */
 
 import { useState, useCallback, useRef, useEffect } from 'react';
@@ -14,6 +14,10 @@ export interface ReconciliationState {
   results: ReconciliationResult[] | null;
   summary: ReconciliationSummary | null;
   error: string | null;
+  chunkInfo: {
+    current: number;
+    total: number;
+  } | null;
 }
 
 export function useReconciliationWorker() {
@@ -23,13 +27,13 @@ export function useReconciliationWorker() {
     results: null,
     summary: null,
     error: null,
+    chunkInfo: null,
   });
 
   const workerRef = useRef<Worker | null>(null);
 
   // Initialize worker
   useEffect(() => {
-    // Create worker (Next.js will handle the bundling)
     workerRef.current = new Worker(
       new URL('../lib/reconciliation.worker.ts', import.meta.url),
       { type: 'module' }
@@ -47,28 +51,44 @@ export function useReconciliationWorker() {
           }));
           break;
 
+        case 'chunk':
+          // Stream chunk results - append to existing results
+          setState(prev => ({
+            ...prev,
+            results: [...(prev.results || []), ...(payload.chunkResults || [])],
+            summary: payload.chunkSummary, // Update with cumulative summary
+            chunkInfo: {
+              current: payload.chunkNumber,
+              total: payload.totalChunks,
+            },
+          }));
+          console.log(`📦 Received chunk ${payload.chunkNumber}/${payload.totalChunks} - ${payload.chunkResults?.length} results`);
+          break;
+
         case 'complete':
           setState(prev => ({
             ...prev,
             isRunning: false,
-            results: payload.results,
-            summary: payload.summary,
+            results: payload.results || prev.results,
+            summary: payload.summary || prev.summary,
             progress: null,
+            chunkInfo: null,
           }));
+          console.log('✅ Reconciliation complete');
           break;
 
         case 'error':
           setState(prev => ({
             ...prev,
             isRunning: false,
-            error: payload.error,
+            error: payload.error || 'Unknown error',
             progress: null,
+            chunkInfo: null,
           }));
           break;
       }
     };
 
-    // Cleanup on unmount
     return () => {
       if (workerRef.current) {
         workerRef.current.terminate();
@@ -76,7 +96,6 @@ export function useReconciliationWorker() {
     };
   }, []);
 
-  // Start reconciliation
   const startReconciliation = useCallback(
     (
       tallyData: TallyInvoice[],
@@ -91,16 +110,15 @@ export function useReconciliationWorker() {
         return;
       }
 
-      // Reset state
       setState({
         isRunning: true,
         progress: null,
         results: null,
         summary: null,
         error: null,
+        chunkInfo: null,
       });
 
-      // Send data to worker
       workerRef.current.postMessage({
         type: 'start',
         payload: {
@@ -113,7 +131,6 @@ export function useReconciliationWorker() {
     []
   );
 
-  // Cancel reconciliation
   const cancelReconciliation = useCallback(() => {
     if (workerRef.current) {
       workerRef.current.postMessage({ type: 'cancel' });
@@ -121,11 +138,11 @@ export function useReconciliationWorker() {
         ...prev,
         isRunning: false,
         progress: null,
+        chunkInfo: null,
       }));
     }
   }, []);
 
-  // Reset state
   const reset = useCallback(() => {
     setState({
       isRunning: false,
@@ -133,6 +150,7 @@ export function useReconciliationWorker() {
       results: null,
       summary: null,
       error: null,
+      chunkInfo: null,
     });
   }, []);
 

@@ -64,8 +64,10 @@ export function useClientHistory(clientId: string) {
     clientId ? `/api/clients/${clientId}/history` : null,
     fetcher,
     {
-      revalidateOnFocus: false,
-      dedupingInterval: 180000, // 3 minutes
+      revalidateOnFocus: true, // Refresh when user returns to tab
+      revalidateOnReconnect: true, // Refresh on reconnect
+      dedupingInterval: 5000, // Reduced to 5 seconds for faster updates
+      refreshInterval: 0, // No auto-refresh
       fallbackData: { history: [] },
     }
   );

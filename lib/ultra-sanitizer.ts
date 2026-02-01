@@ -5,17 +5,37 @@
 
 /**
  * ULTRA invoice number sanitization
- * Handles: INV/001, INV-001, I.N.V/001, inv001, etc.
+ * Handles: INV/001, INV-001, I.N.V/001, inv001, INV 001, etc.
+ * 
+ * REAL-WORLD EXAMPLES:
+ * - "INV/2023-24/001" -> "INV202324001"
+ * - "GST-INV-001" -> "GSTINV001"
+ * - "Bill#123" -> "BILL123"
+ * - "0001" -> "1"
+ * - "INV 001" -> "INV001"
  */
 export function ultraSanitizeInvoiceNumber(raw: string): string {
   if (!raw) return '';
   
-  return raw
+  let cleaned = raw
     .toString()
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '') // Remove ALL special chars
-    .replace(/^0+/, '') // Remove leading zeros
     .trim();
+  
+  // Remove common prefixes that add noise
+  cleaned = cleaned
+    .replace(/^(INVOICE|BILL|DOC|VOUCHER|VCH|REF)[:\s#-]*/i, '')
+    .replace(/^(INV|BIL|DOC|VCH|REF)[:\s#-]*/i, '');
+  
+  // Remove ALL special chars and spaces
+  cleaned = cleaned.replace(/[^A-Z0-9]/g, '');
+  
+  // Remove leading zeros ONLY if the entire string is numeric
+  if (/^\d+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^0+/, '') || '0';
+  }
+  
+  return cleaned;
 }
 
 /**

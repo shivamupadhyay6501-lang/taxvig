@@ -109,6 +109,7 @@ export function invalidateUserCache(userId: string): void {
 // Invalidate specific client data
 export function invalidateClientCache(clientId: string): void {
   cache.invalidate(`client:${clientId}`);
+  cache.invalidate(`history:${clientId}`); // Invalidate history for this client
   cache.invalidate(`period_data`); // Also invalidate dashboard
 }
 

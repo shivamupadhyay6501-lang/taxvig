@@ -3,9 +3,11 @@ import { auth } from '@/lib/auth';
 import { getClients, createClient, getOrCreateUser } from '@/lib/neon-helpers';
 import { handleApiError } from '@/lib/api-helpers';
 
-// Cache control headers for browser caching
-const CACHE_HEADERS = {
-  'Cache-Control': 'private, max-age=300, stale-while-revalidate=60',
+// NO CACHE - always fetch fresh data
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+  'Pragma': 'no-cache',
+  'Expires': '0',
 };
 
 export async function GET() {
@@ -21,7 +23,7 @@ export async function GET() {
     
     return NextResponse.json(
       { clients },
-      { headers: CACHE_HEADERS }
+      { headers: NO_CACHE_HEADERS }
     );
   } catch (error: any) {
     return handleApiError(error, 'Get clients');

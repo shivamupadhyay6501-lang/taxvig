@@ -57,7 +57,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!authLoading && !user) {
-      router.push("/auth/login");
+      router.push("/auth/signin");
     }
   }, [user, authLoading, router]);
 

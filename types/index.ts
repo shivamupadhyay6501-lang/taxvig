@@ -70,6 +70,10 @@ export interface ReconciliationSummary {
   missingInBooks: number;
   potentialRecovery: number;
   riskLevel: 'low' | 'medium' | 'high';
+  totalTaxableValue?: number;
+  totalIgst?: number;
+  totalCgst?: number;
+  totalSgst?: number;
 }
 
 // Period Data

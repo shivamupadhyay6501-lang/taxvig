@@ -6,6 +6,8 @@
  * - Pass 1: Lightning Match (Hash Map lookup - O(n))
  * - Pass 2: Blocking Fuzzy Match (Smart filtering - O(n))
  * - Pass 3: Result categorization and summary
+ * 
+ * PERFORMANCE: Uses aggressive async yielding to keep UI buttery smooth
  */
 
 import { TallyInvoice, GSTR2BInvoice, ReconciliationResult, ReconciliationSummary, MatchStatus } from '@/types';
@@ -13,14 +15,27 @@ import { ReconciliationSettings, DEFAULT_SETTINGS } from '@/types/reconciliation
 import { isAmountWithinTolerance, isDateWithinTolerance, normalizeGSTIN } from './reconciliation-settings';
 import { levenshteinDistance } from './fuzzy-matcher';
 import { 
-  ultraSanitizeInvoiceNumber, 
-  ultraParseDate, 
-  ultraSanitizeGSTIN, 
-  ultraParseAmount,
-  ultraSanitizeVendorName,
-  calculateSimilarity,
+  ultraSanitizeInvoiceNumber,
   safeExecute 
 } from './ultra-sanitizer';
+
+// Yield control MORE frequently for better responsiveness
+const YIELD_EVERY = 50; // Reduced from 100 to 50
+
+/**
+ * Smart yield control - uses requestIdleCallback if available, falls back to setTimeout
+ * This ensures UI stays responsive even during heavy computation
+ */
+async function yieldControl(): Promise<void> {
+  // Use requestIdleCallback for smarter yielding (waits for browser idle time)
+  if (typeof requestIdleCallback !== 'undefined') {
+    return new Promise(resolve => {
+      requestIdleCallback(() => resolve(), { timeout: 50 });
+    });
+  }
+  // Fallback to setTimeout
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
 
 // ============================================================================
 // TYPES & INTERFACES
@@ -147,12 +162,12 @@ interface Pass1Result {
   matchedGovtIndices: Set<number>;
 }
 
-function pass1LightningMatch(
+async function pass1LightningMatch(
   tallyData: TallyInvoice[],
   govtIndex: Map<string, IndexedGovtInvoice[]>,
   settings: ReconciliationSettings,
   onProgress?: (progress: ReconciliationProgress) => void
-): Pass1Result {
+): Promise<Pass1Result> {
   const matched: ReconciliationResult[] = [];
   const unmatchedTally: TallyInvoice[] = [];
   const matchedGovtIndices = new Set<number>();
@@ -160,6 +175,11 @@ function pass1LightningMatch(
 
   for (let i = 0; i < total; i++) {
     const tallyInv = tallyData[i];
+    
+    // Yield control every YIELD_EVERY iterations to keep UI responsive
+    if (i > 0 && i % YIELD_EVERY === 0) {
+      await yieldControl();
+    }
     
     // Progress callback every 1000 rows
     if (onProgress && i % 1000 === 0) {
@@ -239,13 +259,13 @@ interface Pass2Result {
   unmatchedTally: TallyInvoice[];
 }
 
-function pass2BlockingFuzzyMatch(
+async function pass2BlockingFuzzyMatch(
   unmatchedTally: TallyInvoice[],
   govtIndex: Map<string, IndexedGovtInvoice[]>,
   matchedGovtIndices: Set<number>,
   settings: ReconciliationSettings,
   onProgress?: (progress: ReconciliationProgress) => void
-): Pass2Result {
+): Promise<Pass2Result> {
   const matched: ReconciliationResult[] = [];
   const stillUnmatched: TallyInvoice[] = [];
   const total = unmatchedTally.length;
@@ -255,6 +275,11 @@ function pass2BlockingFuzzyMatch(
 
   for (let i = 0; i < total; i++) {
     const tallyInv = unmatchedTally[i];
+    
+    // Yield control every YIELD_EVERY iterations
+    if (i > 0 && i % YIELD_EVERY === 0) {
+      await yieldControl();
+    }
     
     // Progress callback every 500 rows (fuzzy matching is slower)
     if (onProgress && i % 500 === 0) {
@@ -451,10 +476,24 @@ export async function reconcileInvoicesV2(
   tallyData: TallyInvoice[],
   govtData: GSTR2BInvoice[],
   settings: ReconciliationSettings = DEFAULT_SETTINGS as ReconciliationSettings,
-  onProgress?: (progress: ReconciliationProgress) => void
-): Promise<{ results: ReconciliationResult[]; summary: ReconciliationSummary }> {
+  onProgress?: (progress: ReconciliationProgress) => void,
+  returnMatchedGovtIndices: boolean = false // NEW: Option to return matched indices
+): Promise<{ 
+  results: ReconciliationResult[]; 
+  summary: ReconciliationSummary;
+  matchedGovtIndices?: Set<number>; // NEW: Return which GSTR invoices were matched
+}> {
   
   const startTime = performance.now();
+
+  console.log('🔧 Reconciliation V2 Engine Settings:', {
+    amount_tolerance_type: settings.amount_tolerance_type,
+    amount_tolerance_value: settings.amount_tolerance_value,
+    date_tolerance_days: settings.date_tolerance_days,
+    match_tax_components: settings.match_tax_components,
+    ignore_below_amount: settings.ignore_below_amount,
+    gstin_strict: settings.gstin_strict,
+  });
 
   // Filter small invoices if configured
   const filteredTallyData = settings.ignore_below_amount > 0
@@ -465,14 +504,23 @@ export async function reconcileInvoicesV2(
     ? govtData.filter(inv => (inv.taxableValue + inv.totalTax) >= settings.ignore_below_amount)
     : govtData;
 
+  if (settings.ignore_below_amount > 0) {
+    console.log(`🔍 Filtered invoices below ₹${settings.ignore_below_amount}:`, {
+      tallyBefore: tallyData.length,
+      tallyAfter: filteredTallyData.length,
+      govtBefore: govtData.length,
+      govtAfter: filteredGovtData.length,
+    });
+  }
+
   // PHASE 1: Create index
   const govtIndex = createGovtDataIndex(filteredGovtData, settings, onProgress);
 
   // PHASE 2: Pass 1 - Lightning Match
-  const pass1Result = pass1LightningMatch(filteredTallyData, govtIndex, settings, onProgress);
+  const pass1Result = await pass1LightningMatch(filteredTallyData, govtIndex, settings, onProgress);
 
   // PHASE 3: Pass 2 - Blocking Fuzzy Match
-  const pass2Result = pass2BlockingFuzzyMatch(
+  const pass2Result = await pass2BlockingFuzzyMatch(
     pass1Result.unmatchedTally,
     govtIndex,
     pass1Result.matchedGovtIndices,
@@ -494,7 +542,7 @@ export async function reconcileInvoicesV2(
   const allMatched = [...pass1Result.matched, ...pass2Result.matched];
   const results: ReconciliationResult[] = [...allMatched];
 
-  // Add missing in portal
+  // Add missing in portal (unmatched Tally invoices)
   for (const tallyInv of pass2Result.unmatchedTally) {
     results.push({
       id: `missing-portal-${tallyInv.invoiceNumber}`,
@@ -505,16 +553,20 @@ export async function reconcileInvoicesV2(
     });
   }
 
-  // Add missing in books
-  for (const invoices of govtIndex.values()) {
-    for (const govtInv of invoices) {
-      if (!pass1Result.matchedGovtIndices.has(govtInv.originalIndex)) {
-        results.push({
-          id: `missing-books-${govtInv.invoiceNumber}-${govtInv.originalIndex}`,
-          invoiceNumber: govtInv.invoiceNumber,
-          status: 'missing_in_books',
-          govtData: govtInv,
-        });
+  // ONLY add missing_in_books if NOT in chunked mode
+  // In chunked mode, worker will handle this at the END
+  if (!returnMatchedGovtIndices) {
+    // Add missing in books (unmatched GSTR invoices)
+    for (const invoices of govtIndex.values()) {
+      for (const govtInv of invoices) {
+        if (!pass1Result.matchedGovtIndices.has(govtInv.originalIndex)) {
+          results.push({
+            id: `missing-books-${govtInv.invoiceNumber}-${govtInv.originalIndex}`,
+            invoiceNumber: govtInv.invoiceNumber,
+            status: 'missing_in_books',
+            govtData: govtInv,
+          });
+        }
       }
     }
   }
@@ -530,6 +582,11 @@ export async function reconcileInvoicesV2(
   console.log(`🎯 Pass 1 matched: ${pass1Result.matched.length}`);
   console.log(`🔍 Pass 2 matched: ${pass2Result.matched.length}`);
 
+  // Return matched indices if requested (for chunked processing)
+  if (returnMatchedGovtIndices) {
+    return { results, summary, matchedGovtIndices: pass1Result.matchedGovtIndices };
+  }
+
   return { results, summary };
 }
 
@@ -542,9 +599,23 @@ function calculateSummary(results: ReconciliationResult[]): ReconciliationSummar
     missingInBooks: 0,
     potentialRecovery: 0,
     riskLevel: 'low',
+    totalTaxableValue: 0,
+    totalIgst: 0,
+    totalCgst: 0,
+    totalSgst: 0,
   };
 
   for (const result of results) {
+    // Aggregate tax values from matched invoices (perfect + partial)
+    if (result.status === 'perfect' || result.status === 'partial') {
+      if (result.tallyData) {
+        summary.totalTaxableValue = (summary.totalTaxableValue || 0) + (result.tallyData.taxableValue || 0);
+        summary.totalIgst = (summary.totalIgst || 0) + (result.tallyData.igst || 0);
+        summary.totalCgst = (summary.totalCgst || 0) + (result.tallyData.cgst || 0);
+        summary.totalSgst = (summary.totalSgst || 0) + (result.tallyData.sgst || 0);
+      }
+    }
+
     switch (result.status) {
       case 'perfect':
         summary.perfectMatches++;

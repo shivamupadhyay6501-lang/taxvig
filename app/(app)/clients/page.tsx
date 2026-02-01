@@ -53,16 +53,36 @@ export default function ClientsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this client?")) return;
+    console.log('🗑️ Delete clicked for client:', id);
+    
+    if (!confirm("Are you sure you want to delete this client?")) {
+      console.log('❌ Delete cancelled by user');
+      return;
+    }
 
+    console.log('✅ Delete confirmed, calling API...');
+    
     try {
       const response = await fetch(`/api/clients/${id}`, {
         method: 'DELETE',
       });
       
-      if (!response.ok) throw new Error('Failed to delete client');
-      refresh(); // Instant refresh
+      console.log('📡 API response:', response.status, response.statusText);
+      
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        console.error('❌ API error:', errorData);
+        throw new Error(errorData.error || 'Failed to delete client');
+      }
+      
+      const result = await response.json();
+      console.log('✅ Delete successful:', result);
+      
+      // Force immediate revalidation
+      await refresh(undefined, { revalidate: true });
+      console.log('🔄 Client list refreshed');
     } catch (error: any) {
+      console.error('❌ Delete error:', error);
       alert("Error deleting client: " + error.message);
     }
   };

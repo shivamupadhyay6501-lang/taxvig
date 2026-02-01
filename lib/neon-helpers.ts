@@ -67,11 +67,18 @@ export async function updateClient(clientId: string, userId: string, data: any) 
 }
 
 export async function deleteClient(clientId: string, userId: string) {
-  await sql`
-    DELETE FROM clients 
+  // SOFT DELETE - just mark as inactive, don't actually delete
+  // This is instant and doesn't lose data
+  const result = await sql`
+    UPDATE clients 
+    SET status = 'inactive',
+        updated_at = NOW()
     WHERE id = ${clientId} 
     AND user_id = ${userId}
+    RETURNING *
   `;
+  console.log('✅ Client marked as inactive (soft delete)');
+  return result[0];
 }
 
 // Period Data

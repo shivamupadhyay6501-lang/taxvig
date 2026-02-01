@@ -8,6 +8,10 @@ import { Loader2, CheckCircle2, Database, Zap, Search, FileCheck } from 'lucide-
 interface ReconciliationProgressV2Props {
   progress: ReconciliationProgress;
   showDetails?: boolean;
+  chunkInfo?: {
+    current: number;
+    total: number;
+  } | null;
 }
 
 const phaseIcons = {
@@ -33,10 +37,16 @@ const phaseDescriptions = {
 
 export function ReconciliationProgressV2({ 
   progress, 
-  showDetails = true 
+  showDetails = true,
+  chunkInfo = null
 }: ReconciliationProgressV2Props) {
-  const Icon = phaseIcons[progress.phase];
-  const isComplete = progress.percentage >= 100 && progress.phase === 'finalizing';
+  // Extract base phase from chunk-prefixed phase string
+  const basePhase = progress.phase.includes(' - ') 
+    ? progress.phase.split(' - ')[1] as keyof typeof phaseIcons
+    : progress.phase as keyof typeof phaseIcons;
+  
+  const Icon = phaseIcons[basePhase] || Loader2; // Fallback to Loader2
+  const isComplete = progress.percentage >= 100 && basePhase === 'finalizing';
 
   return (
     <Card className="w-full">
@@ -52,17 +62,39 @@ export function ReconciliationProgressV2({
               {isComplete ? 'Reconciliation Complete' : 'Processing Reconciliation'}
             </CardTitle>
             <CardDescription>
-              {isComplete ? 'All invoices have been processed' : progress.message}
+              {chunkInfo && chunkInfo.total > 1 
+                ? `Processing chunk ${chunkInfo.current} of ${chunkInfo.total} (1K invoices per chunk)`
+                : progress.message
+              }
             </CardDescription>
           </div>
         </div>
       </CardHeader>
 
       <CardContent className="space-y-4">
+        {/* Chunk Progress (if chunked) */}
+        {chunkInfo && chunkInfo.total > 1 && (
+          <div className="space-y-2 pb-2 border-b">
+            <div className="flex justify-between text-sm">
+              <span className="font-medium">Batch Progress</span>
+              <span className="text-muted-foreground">
+                {chunkInfo.current} / {chunkInfo.total} batches
+              </span>
+            </div>
+            <Progress 
+              value={(chunkInfo.current / chunkInfo.total) * 100} 
+              className="h-3 bg-blue-100" 
+            />
+            <div className="text-xs text-muted-foreground">
+              ✨ Results appear as each batch completes
+            </div>
+          </div>
+        )}
+
         {/* Overall Progress Bar */}
         <div className="space-y-2">
           <div className="flex justify-between text-sm">
-            <span className="font-medium">Overall Progress</span>
+            <span className="font-medium">Current Batch</span>
             <span className="text-muted-foreground">
               {progress.percentage.toFixed(1)}%
             </span>
@@ -77,10 +109,10 @@ export function ReconciliationProgressV2({
               <Icon className="h-5 w-5 text-blue-500 mt-0.5" />
               <div className="flex-1 space-y-1">
                 <div className="font-medium text-sm">
-                  {phaseLabels[progress.phase]}
+                  {phaseLabels[basePhase] || 'Processing'}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {phaseDescriptions[progress.phase]}
+                  {phaseDescriptions[basePhase] || progress.message}
                 </div>
                 {progress.current > 0 && progress.total > 0 && (
                   <div className="text-xs font-mono text-muted-foreground pt-1">
@@ -93,8 +125,8 @@ export function ReconciliationProgressV2({
             {/* Phase Timeline */}
             <div className="flex items-center gap-2 text-xs">
               {(['indexing', 'pass1', 'pass2', 'finalizing'] as const).map((phase, idx) => {
-                const isActive = progress.phase === phase;
-                const isPast = ['indexing', 'pass1', 'pass2', 'finalizing'].indexOf(progress.phase) > idx;
+                const isActive = basePhase === phase;
+                const isPast = ['indexing', 'pass1', 'pass2', 'finalizing'].indexOf(basePhase) > idx;
                 
                 return (
                   <div key={phase} className="flex items-center gap-2 flex-1">

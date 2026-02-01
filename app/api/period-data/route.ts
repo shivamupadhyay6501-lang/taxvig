@@ -21,8 +21,8 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     
-    // Always INSERT new reconciliation (no UPSERT!)
-    // Each reconciliation is a separate historical record
+    // Always INSERT - Each reconciliation is a separate historical record
+    // Multiple reconciliations for same client+period are allowed
     const result = await sql`
       INSERT INTO period_data (
         client_id, 

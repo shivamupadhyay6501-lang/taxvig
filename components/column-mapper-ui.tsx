@@ -37,6 +37,7 @@ export function ColumnMapperUI({
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [autoMapped, setAutoMapped] = useState(false);
   const [validation, setValidation] = useState({ valid: false, missing: [] as string[] });
+  const [isConfirmed, setIsConfirmed] = useState(false);
 
   const requiredFields = useMemo(() => getRequiredFields(fileType), [fileType]);
   const allFields = useMemo(() => 
@@ -74,10 +75,12 @@ export function ColumnMapperUI({
 
   const handleMappingChange = (taxvigField: string, excelColumn: string) => {
     setMapping(prev => ({ ...prev, [taxvigField]: excelColumn }));
+    setIsConfirmed(false); // Reset confirmation when mapping changes
   };
 
   const handleConfirm = () => {
-    if (validation.valid) {
+    if (validation.valid && !isConfirmed) {
+      setIsConfirmed(true);
       onMappingConfirmed(mapping);
       if (onSaveMapping) {
         onSaveMapping(mapping);
@@ -102,12 +105,17 @@ export function ColumnMapperUI({
   };
 
   return (
-    <Card>
+    <Card className={isConfirmed ? 'border-green-500 border-2' : ''}>
       <CardHeader>
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              {savedMapping ? (
+              {isConfirmed ? (
+                <>
+                  <CheckCircle2 className="h-5 w-5 text-green-500" />
+                  <span className="text-green-600">Mapping Confirmed ✓</span>
+                </>
+              ) : savedMapping ? (
                 <>
                   <Sparkles className="h-5 w-5 text-green-500" />
                   Mappings Applied Automatically
@@ -117,15 +125,17 @@ export function ColumnMapperUI({
               )}
             </CardTitle>
             <CardDescription>
-              {savedMapping 
-                ? 'We remembered your column preferences from last time'
-                : 'Match your Excel columns to TaxVig fields. We\'ve made smart guesses for you.'
+              {isConfirmed
+                ? 'Ready to proceed! You can modify mappings if needed.'
+                : savedMapping 
+                  ? 'We remembered your column preferences from last time'
+                  : 'Match your Excel columns to TaxVig fields. We\'ve made smart guesses for you.'
               }
             </CardDescription>
           </div>
-          {savedMapping && (
+          {(savedMapping || isConfirmed) && (
             <Badge variant="outline" className="bg-green-500/10 text-green-500 border-green-500/20">
-              Saved Mapping
+              {isConfirmed ? 'Confirmed' : 'Saved Mapping'}
             </Badge>
           )}
         </div>
@@ -186,11 +196,32 @@ export function ColumnMapperUI({
 
         <Button 
           onClick={handleConfirm} 
-          disabled={!validation.valid}
-          className="w-full"
+          disabled={!validation.valid || isConfirmed}
+          className={`w-full transition-all duration-300 ${
+            isConfirmed
+              ? 'bg-green-600 hover:bg-green-600 cursor-default'
+              : validation.valid 
+                ? 'bg-green-600 hover:bg-green-700 text-white shadow-lg hover:shadow-xl scale-100 hover:scale-[1.02]' 
+                : 'opacity-50 cursor-not-allowed'
+          }`}
           size="lg"
         >
-          {validation.valid ? 'Confirm Mapping & Continue' : 'Please map all required fields'}
+          {isConfirmed ? (
+            <span className="flex items-center gap-2 text-lg font-semibold">
+              <CheckCircle2 className="h-5 w-5" />
+              Mapping Confirmed ✓
+            </span>
+          ) : validation.valid ? (
+            <span className="flex items-center gap-2 text-lg font-semibold">
+              <CheckCircle2 className="h-5 w-5" />
+              Confirm Mapping & Continue
+            </span>
+          ) : (
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-5 w-5" />
+              Please map all required fields first
+            </span>
+          )}
         </Button>
       </CardContent>
     </Card>

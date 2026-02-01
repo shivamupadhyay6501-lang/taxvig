@@ -179,13 +179,21 @@ export default function ClientDetailPage() {
                   <div
                     key={record.id}
                     className="border rounded-lg p-4 hover:bg-muted/50 cursor-pointer transition-colors"
-                    onClick={() => router.push(`/reconcile/results?client=${clientId}&period=${record.period}`)}
+                    onClick={() => router.push(`/reconcile/results?client=${clientId}&period=${record.period}&mode=view`)}
                   >
                     <div className="flex items-center justify-between mb-3">
                       <div>
                         <h3 className="font-semibold">{formatPeriod(record.period)}</h3>
                         <p className="text-sm text-muted-foreground">
-                          Reconciled on {new Date(record.created_at).toLocaleDateString('en-IN')}
+                          {new Date(record.created_at).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric'
+                          })} at {new Date(record.created_at).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true
+                          })}
                         </p>
                       </div>
                       <Badge variant="outline" className={getRiskColor(summary.riskLevel || 'low')}>
